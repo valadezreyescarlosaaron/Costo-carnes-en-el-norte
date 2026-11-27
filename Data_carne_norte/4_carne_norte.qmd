@@ -1,0 +1,888 @@
+---
+title: "¿En el Norte se come más carne?"
+subtitle: "Gasto en alimentos por zona geográfica · ENIGH 2024"
+author: "Carlos Aaron Valadez Reyes, Mateo Ramirez Castillo, Manuel Guadalupe Mares Herrera, Patricio Islas Pichardo, Luis David Flores Muñoz y Edgar Alejandro Puga Leguizamo"
+lang: es
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    df-print: paged
+    theme: cosmo
+    fontsize: 1.1rem
+    grid:
+      sidebar-width: 250px
+      body-width: 1000px
+      margin-width: 250px
+      gutter-width: 1.5rem
+---
+
+```{=html}
+<style>
+main.content { text-align: justify; }
+h1, h2, h3, .title { color: #0B3954; }
+h1 { border-bottom: 3px solid #FF5714; padding-bottom: 4px; }
+a, #TOC a.active, .sidebar nav[role=doc-toc] ul > li > a.active { color: #FF5714 !important; }
+.nav-tabs .nav-link.active { color: #0B3954 !important; border-bottom: 3px solid #FF5714; font-weight: bold; }
+.nav-tabs .nav-link { color: #0B3954; }
+.veredicto {
+  background: #0B3954; color: #ffffff; border-left: 8px solid #FFD23F;
+  padding: 12px 18px; margin: 18px 0; border-radius: 4px; font-size: 1.05rem;
+}
+.veredicto strong { color: #FFD23F; }
+.hipotesis {
+  background: #FFF6D6; border-left: 8px solid #FF5714;
+  padding: 10px 18px; margin: 14px 0; border-radius: 4px;
+}
+</style>
+```
+
+```{r setup}
+#| warning: false
+#| message: false
+
+library(tidyverse)
+library(scales)
+library(sf)
+library(knitr)
+library(kableExtra)
+library(car)
+library(FactoMineR)
+library(factoextra)
+library(ggrepel)
+
+# Paleta cítrico pop
+tinta     <- "#0B3954"
+mandarina <- "#FF5714"
+amarillo  <- "#FFD23F"
+cian      <- "#1BE7FF"
+menta     <- "#6EEB83"
+
+# Un color fijo por zona en todo el documento
+col_zona <- c(NORTE = mandarina, CENTRO = cian, SUR = menta)
+
+# Colores para los grupos (clusters)
+col_grupo <- c(tinta, amarillo, mandarina, cian, menta)
+
+tema <- theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(size = 16, face = "bold", color = tinta),
+    plot.subtitle = element_text(color = tinta),
+    axis.title = element_text(color = tinta),
+    legend.position = "none"
+  )
+
+tema_mapa <- theme_void() +
+  theme(
+    plot.title = element_text(size = 16, face = "bold", color = tinta),
+    plot.subtitle = element_text(color = tinta),
+    plot.caption = element_text(size = 10)
+  )
+
+options(knitr.kable.NA = "")
+
+tabla <- function(df, ...) {
+  kable(df, align = "c", ...) |>
+    kable_styling(c("striped", "hover"), full_width = FALSE) |>
+    row_spec(0, background = tinta, color = "white")
+}
+```
+
+# Introducción
+
+Una idea muy extendida en México es que **"en el Norte se come más carne"**. En este trabajo se pone a prueba esa creencia con datos de la Encuesta Nacional de Ingresos y Gastos de los Hogares (ENIGH 2024) del INEGI.
+
+**Pregunta general:** ¿los estados del Norte destinan una mayor parte de su gasto en alimentos a la carne que los del Centro y el Sur?
+
+Para responderla se usan cuatro herramientas. Cada una tiene su propia hipótesis y termina con un veredicto: *se corrobora* o *se contradice*.
+
+```{r}
+tibble(
+  Herramienta = c("Estadística descriptiva", "ANOVA", "PCA", "Agrupamiento (clusters)"),
+  Hipótesis = c(
+    "El porcentaje promedio del gasto destinado a carne en el Norte es mayor que en el Centro y el Sur.",
+    "H₀: μ Norte = μ Centro = μ Sur.  H₁: al menos una zona difiere (se espera Norte mayor).",
+    "En el patrón general de consumo, la carne es lo que caracteriza a los estados del Norte.",
+    "Los estados del Norte forman un grupo propio que se distingue por un mayor gasto en carne."
+  ),
+  `Qué responde` = c(
+    "¿Qué se ve a simple vista?",
+    "¿La diferencia es real o es azar?",
+    "¿Qué distingue al Norte, si no es la carne?",
+    "¿Los estados se agrupan por región? ¿Qué define a cada grupo?"
+  )
+) |> tabla()
+```
+
+# Datos
+
+Se utiliza la base `alimentos_porcentaje.csv`, construida a partir de la ENIGH 2024. Cada fila corresponde a un estado y contiene el **porcentaje del gasto en alimentos** que destina a cada uno de los 15 rubros (cereales, carnes, pescado, leche, etc.); los 15 rubros suman 100%. Cada estado está clasificado en una zona geográfica: Norte, Centro o Sur.
+
+Se carga también el archivo geográfico de los estados, que se usa únicamente para dibujar los mapas.
+
+```{r}
+#| warning: false
+#| message: false
+
+estados_pct <- read_csv("alimentos_porcentaje.csv", col_types = cols(CVE_ENT = "c")) |>
+  mutate(ZONA = factor(ZONA, levels = c("NORTE", "CENTRO", "SUR")))
+
+nacional_estado <- st_read("data_geo/00ent.shp", options = "ENCODING=LATIN1", quiet = TRUE)
+
+estados_mapa <- estados_pct |>
+  left_join(nacional_estado |> dplyr::select(CVE_ENT, geometry), by = "CVE_ENT") |>
+  st_as_sf()
+```
+
+La base tiene **`r nrow(estados_pct)` estados**: `r sum(estados_pct$ZONA == "NORTE")` del Norte, `r sum(estados_pct$ZONA == "CENTRO")` del Centro y `r sum(estados_pct$ZONA == "SUR")` del Sur.
+
+```{r}
+#| fig-width: 8
+#| fig-height: 6
+#| fig-align: center
+
+ggplot(estados_mapa) +
+  geom_sf(aes(fill = ZONA), color = "white", linewidth = 0.3) +
+  scale_fill_manual(values = col_zona) +
+  labs(title = "Zonas geográficas", caption = "Fuente: INEGI", fill = NULL) +
+  tema_mapa
+```
+
+# 1. Estadística descriptiva
+
+::: hipotesis
+**Hipótesis:** el porcentaje promedio del gasto en alimentos que el Norte destina a la carne es mayor que el del Centro y el Sur.
+:::
+
+**Método:** se compara el porcentaje del gasto destinado a carne por zona con medidas de tendencia central y dispersión, un mapa por estado y un diagrama de caja.
+
+```{r}
+desc_zona <- estados_pct |>
+  group_by(Zona = ZONA) |>
+  summarise(
+    Estados = n(),
+    Media = mean(carnes),
+    Mediana = median(carnes),
+    `Desv. estándar` = sd(carnes),
+    Mínimo = min(carnes),
+    Máximo = max(carnes),
+    .groups = "drop"
+  )
+
+desc_zona |>
+  mutate(across(Media:Máximo, ~ paste0(round(.x, 1), "%"))) |>
+  tabla(caption = "Porcentaje del gasto en alimentos destinado a carne")
+
+media_norte  <- desc_zona$Media[desc_zona$Zona == "NORTE"]
+media_centro <- desc_zona$Media[desc_zona$Zona == "CENTRO"]
+media_sur    <- desc_zona$Media[desc_zona$Zona == "SUR"]
+media_nac    <- mean(estados_pct$carnes)
+```
+
+```{r}
+#| fig-width: 8
+#| fig-height: 6
+#| fig-align: center
+
+ggplot(estados_mapa) +
+  geom_sf(aes(fill = carnes), color = "white", linewidth = 0.3) +
+  scale_fill_gradientn(colors = c(amarillo, mandarina, tinta),
+                       labels = function(x) paste0(x, "%")) +
+  labs(
+    title = "Porcentaje del gasto en alimentos destinado a carne",
+    subtitle = "Por estado, 2024",
+    caption = "Fuente: INEGI - ENIGH 2024",
+    fill = NULL
+  ) +
+  tema_mapa
+```
+
+```{r}
+#| fig-width: 8
+#| fig-height: 6
+#| fig-align: center
+
+extremos <- estados_pct |>
+  group_by(ZONA) |>
+  filter(carnes == max(carnes) | carnes == min(carnes)) |>
+  ungroup()
+
+ggplot(estados_pct, aes(x = ZONA, y = carnes, fill = ZONA)) +
+  geom_boxplot(alpha = 0.6, outlier.shape = NA, color = tinta) +
+  geom_jitter(width = 0.12, height = 0, shape = 21, size = 2.5, color = tinta, alpha = 0.8) +
+  geom_point(data = desc_zona, aes(x = Zona, y = Media), inherit.aes = FALSE,
+             shape = 23, size = 4, fill = amarillo, color = tinta) +
+  geom_text_repel(data = extremos, aes(label = ABR_ENT), size = 3.5, color = tinta, nudge_x = 0.3) +
+  geom_hline(yintercept = media_nac, linetype = "dashed", color = tinta) +
+  scale_fill_manual(values = col_zona) +
+  scale_y_continuous(labels = function(x) paste0(x, "%")) +
+  labs(
+    title = "Porcentaje del gasto destinado a carne por zona",
+    subtitle = "Cada punto es un estado · rombo = media de la zona · línea punteada = media nacional",
+    x = NULL, y = "% del gasto en alimentos"
+  ) +
+  tema
+```
+
+**Resultado:** el Norte es la zona que destina la **menor** proporción de su gasto en alimentos a la carne: `r round(media_norte, 1)`% en promedio, contra `r round(media_centro, 1)`% del Centro y `r round(media_sur, 1)`% del Sur. Además, es la zona más homogénea: sus 10 estados están entre `r round(desc_zona$Mínimo[1], 1)`% y `r round(desc_zona$Máximo[1], 1)`%, todos por debajo de la media nacional (`r round(media_nac, 1)`%).
+
+::: veredicto
+**Veredicto: se contradice.** A simple vista, el Norte es la zona que *menos* destina a la carne.
+:::
+
+# 2. ANOVA
+
+::: hipotesis
+**H₀:** el porcentaje promedio del gasto destinado a carne es igual en las tres zonas (μ Norte = μ Centro = μ Sur).<br>
+**H₁:** al menos una zona tiene un promedio distinto. Si la creencia es cierta, el Norte debería ser mayor.
+:::
+
+**Método:** ANOVA de un factor (% de gasto en carne ~ zona) con nivel de significancia α = 0.05. Después, la prueba de Tukey indica qué pares de zonas son diferentes.
+
+## Tabla ANOVA
+
+```{r}
+anova_carne <- aov(carnes ~ ZONA, data = estados_pct)
+anova_tab <- summary(anova_carne)[[1]]
+
+SSB <- anova_tab$`Sum Sq`[1]
+SSW <- anova_tab$`Sum Sq`[2]
+eta2 <- SSB / (SSB + SSW)
+F_val <- anova_tab$`F value`[1]
+p_val <- anova_tab$`Pr(>F)`[1]
+
+tibble(
+  Fuente = c("Entre zonas (SSB)", "Dentro de zonas (SSW)"),
+  gl = anova_tab$Df,
+  `Suma de cuadrados` = round(anova_tab$`Sum Sq`, 2),
+  `Cuadrado medio` = round(anova_tab$`Mean Sq`, 2),
+  F = c(round(F_val, 2), NA),
+  `p-valor` = c(format.pval(p_val, digits = 3, eps = 0.001), NA)
+) |> tabla()
+```
+
+- **F = `r round(F_val, 2)`** con un p-valor de `r round(p_val, 4)`. Como p < 0.05, **se rechaza H₀**: la diferencia entre zonas no es casualidad.
+- **Tamaño del efecto: η² = `r round(eta2, 2)`.** La zona explica alrededor del `r percent(eta2, accuracy = 1)` de la variación entre estados en el porcentaje destinado a carne, un efecto grande.
+
+## Supuestos
+
+```{r}
+shapiro <- shapiro.test(residuals(anova_carne))
+levene <- leveneTest(carnes ~ ZONA, data = estados_pct)
+kruskal <- kruskal.test(carnes ~ ZONA, data = estados_pct)
+
+tibble(
+  Prueba = c("Shapiro-Wilk (normalidad de residuos)",
+             "Levene (igualdad de varianzas)",
+             "Kruskal-Wallis (respaldo no paramétrico)"),
+  Estadístico = c(round(shapiro$statistic, 3), round(levene$`F value`[1], 2), round(kruskal$statistic, 2)),
+  `p-valor` = sprintf("%.4f", c(shapiro$p.value, levene$`Pr(>F)`[1], kruskal$p.value))
+) |> tabla()
+```
+
+- **Normalidad:** Shapiro-Wilk da p = `r round(shapiro$p.value, 3)` < 0.05, así que los residuos no son normales. Se debe sobre todo a Tabasco, que destina más del 30% de su gasto a carne.
+- **Varianzas:** Levene da p = `r round(levene$"Pr(>F)"[1], 3)` > 0.05, así que no se rechaza que las varianzas sean iguales.
+- Como falla la normalidad, se confirma el resultado con **Kruskal-Wallis**, que no exige ese supuesto: p = `r sprintf("%.4f", kruskal$p.value)` < 0.05. Las dos pruebas llevan a la misma conclusión.
+
+## Comparaciones de Tukey
+
+```{r}
+#| fig-width: 8
+#| fig-height: 4.5
+#| fig-align: center
+
+tukey <- TukeyHSD(anova_carne)$ZONA |>
+  as.data.frame() |>
+  rownames_to_column("Comparación") |>
+  mutate(Comparación = str_replace(Comparación, "-", " − "))
+
+tukey |>
+  transmute(Comparación,
+            Diferencia = paste0(round(diff, 2), " pp"),
+            `IC 95%` = paste0("[", round(lwr, 2), ", ", round(upr, 2), "]"),
+            `p ajustado` = round(`p adj`, 4)) |>
+  tabla(caption = "pp = puntos porcentuales")
+
+ggplot(tukey, aes(x = diff, y = Comparación)) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = tinta) +
+  geom_errorbar(aes(xmin = lwr, xmax = upr), width = 0.2, orientation = "y", color = tinta, linewidth = 1) +
+  geom_point(size = 4, color = mandarina) +
+  labs(
+    title = "Diferencias de medias entre zonas (Tukey)",
+    subtitle = "Si el intervalo no cruza el cero, la diferencia es significativa",
+    x = "Diferencia en % del gasto destinado a carne (puntos porcentuales)", y = NULL
+  ) +
+  tema
+
+p_sur_norte    <- tukey$`p adj`[tukey$Comparación == "SUR − NORTE"]
+p_centro_norte <- tukey$`p adj`[tukey$Comparación == "CENTRO − NORTE"]
+p_sur_centro   <- tukey$`p adj`[tukey$Comparación == "SUR − CENTRO"]
+```
+
+**Resultado:**
+
+- El Sur destina a la carne `r round(tukey$diff[tukey$Comparación == "SUR − NORTE"], 1)` puntos porcentuales más que el Norte, una diferencia **significativa** (p = `r round(p_sur_norte, 4)`).
+- El Centro supera al Norte por `r round(tukey$diff[tukey$Comparación == "CENTRO − NORTE"], 1)` puntos, pero la diferencia queda en el límite y **no es significativa** al 5% (p = `r round(p_centro_norte, 3)`).
+- Entre el Sur y el Centro **no hay diferencia significativa** (p = `r round(p_sur_centro, 3)`).
+
+En ninguna comparación el Norte aparece por encima de otra zona.
+
+::: veredicto
+**Veredicto: se contradice.** Las zonas sí difieren, pero en sentido contrario a la creencia: el Norte tiene el promedio más bajo y es significativamente menor que el Sur.
+:::
+
+# 3. PCA
+
+::: hipotesis
+**Hipótesis:** en el patrón general de consumo, la carne es lo que caracteriza a los estados del Norte. Si es cierto, en el biplot los estados del Norte deberían ubicarse hacia la flecha de *carnes*.
+:::
+
+**Por qué un PCA:** el ANOVA dice *si* el Norte destina una proporción distinta a la carne, pero no *en qué* gasta más. Como los rubros son porcentajes que suman 100%, si la carne pesa menos, otro rubro tiene que pesar más. El PCA analiza los 15 rubros a la vez, los resume en pocas componentes y muestra qué rubros distinguen a cada zona.
+
+**Método:** PCA estandarizado sobre los 15 rubros (en % del gasto en alimentos) de los 32 estados.
+
+```{r}
+rubros <- estados_pct |> dplyr::select(cereales:ali_fuera)
+pca <- prcomp(rubros, center = TRUE, scale. = TRUE)
+eig <- get_eigenvalue(pca)
+```
+
+## Varianza explicada
+
+```{r}
+#| fig-width: 8
+#| fig-height: 4.5
+#| fig-align: center
+
+tibble(Componente = paste0("PC", 1:5),
+       Eigenvalor = round(eig$eigenvalue[1:5], 2),
+       `% varianza` = round(eig$variance.percent[1:5], 1),
+       `% acumulado` = round(eig$cumulative.variance.percent[1:5], 1)) |>
+  tabla()
+
+fviz_eig(pca, addlabels = TRUE, barfill = mandarina, barcolor = tinta, linecolor = tinta) +
+  labs(title = "Scree plot", x = "Componente", y = "% de varianza") +
+  tema
+```
+
+Las dos primeras componentes explican el **`r round(eig$cumulative.variance.percent[2], 1)`%** de la variación, suficiente para representar el patrón de consumo en un plano.
+
+## ¿Qué representa cada componente?
+
+```{r}
+cargas <- as.data.frame(pca$rotation[, 1:2]) |>
+  rownames_to_column("Rubro") |>
+  arrange(desc(abs(PC1)))
+
+cargas |> mutate(across(PC1:PC2, ~ round(.x, 2))) |> tabla()
+```
+
+## Biplot
+
+```{r}
+#| fig-width: 10
+#| fig-height: 7.5
+#| fig-align: center
+
+scores <- as.data.frame(pca$x[, 1:2]) |>
+  mutate(ABR_ENT = estados_pct$ABR_ENT, ZONA = estados_pct$ZONA)
+
+escala <- max(abs(scores[, 1:2])) / max(abs(cargas[, 2:3])) * 0.8
+flechas <- cargas |> mutate(PC1 = PC1 * escala, PC2 = PC2 * escala,
+                            destacada = Rubro %in% c("carnes", "bebidas", "ali_fuera"))
+
+ggplot() +
+  geom_hline(yintercept = 0, color = "grey80") +
+  geom_vline(xintercept = 0, color = "grey80") +
+  geom_segment(data = flechas, aes(x = 0, y = 0, xend = PC1, yend = PC2, linewidth = destacada),
+               arrow = arrow(length = unit(0.2, "cm")), color = tinta, alpha = 0.7) +
+  geom_text_repel(data = flechas, aes(PC1, PC2, label = Rubro, fontface = ifelse(destacada, "bold", "plain")),
+                  color = tinta, size = 3.6) +
+  geom_point(data = scores, aes(PC1, PC2, fill = ZONA), shape = 21, size = 4, color = tinta) +
+  geom_text_repel(data = scores, aes(PC1, PC2, label = ABR_ENT), size = 3, color = "grey30") +
+  scale_fill_manual(values = col_zona, name = "Zona") +
+  scale_linewidth_manual(values = c(0.4, 1.1), guide = "none") +
+  labs(
+    title = "Biplot: estados y rubros de gasto",
+    subtitle = "Naranja = Norte · Cian = Centro · Verde = Sur",
+    x = paste0("PC1 (", round(eig$variance.percent[1], 1), "%)"),
+    y = paste0("PC2 (", round(eig$variance.percent[2], 1), "%)")
+  ) +
+  tema +
+  theme(legend.position = "bottom")
+```
+
+## Posición promedio de cada zona
+
+```{r}
+centroides <- scores |>
+  group_by(Zona = ZONA) |>
+  summarise(Estados = n(), PC1 = mean(PC1), PC2 = mean(PC2), .groups = "drop")
+
+centroides |> mutate(across(PC1:PC2, ~ round(.x, 2))) |> tabla()
+
+# Rubros que más se alinean con la posición promedio del Norte
+norte_dir <- as.numeric(centroides[centroides$Zona == "NORTE", c("PC1", "PC2")])
+alineacion <- cargas |>
+  mutate(afinidad = (PC1 * norte_dir[1] + PC2 * norte_dir[2]) /
+           (sqrt(PC1^2 + PC2^2) * sqrt(sum(norte_dir^2)))) |>
+  arrange(desc(afinidad))
+
+alineacion |>
+  transmute(Rubro, `Afinidad con el Norte` = round(afinidad, 2)) |>
+  tabla(caption = "Coseno entre cada rubro y la posición promedio del Norte (1 = misma dirección, −1 = dirección opuesta)")
+
+af_carne <- alineacion$afinidad[alineacion$Rubro == "carnes"]
+```
+
+**Resultado:** los estados del Norte se agrupan en el lado del biplot hacia donde apuntan **`r paste(head(alineacion$Rubro, 3), collapse = ", ")`**. La flecha de **carnes** apunta en dirección casi opuesta (afinidad con el Norte de `r round(af_carne, 2)`, la más negativa de los 15 rubros), hacia donde se ubican los estados del Centro.
+
+::: veredicto
+**Veredicto: se contradice.** La carne no es lo que caracteriza al Norte. Su patrón de consumo se distingue por otros rubros, que ocupan la parte del gasto que en otras zonas se va a la carne.
+:::
+
+# 4. Agrupamiento (clusters)
+
+::: hipotesis
+**Hipótesis:** los estados del Norte forman un grupo propio que se distingue por un mayor porcentaje de gasto en carne. Si es cierto, los métodos de agrupamiento deberían reunir a los estados del Norte en un mismo grupo, y ese grupo debería tener el promedio de carne más alto.
+:::
+
+**Método:** se agrupan los 32 estados según su perfil de gasto en los 15 rubros, con dos enfoques: agrupamiento jerárquico (enlaces completo, simple, promedio y Ward.D2) y k-means (K = 3 y K = 4). Las distancias son euclidianas sobre los porcentajes; como todos los rubros están en la misma unidad (% del gasto), no es necesario estandarizarlos. Para cada resultado se revisa cuántos estados de cada zona hay en cada grupo y cuál es su porcentaje promedio de gasto en carne.
+
+```{r}
+estados_num <- estados_pct |> dplyr::select(cereales:ali_fuera) |> as.data.frame()
+row.names(estados_num) <- estados_pct$ABR_ENT
+
+# Composición de cada grupo por zona y su % promedio de gasto en carne
+resumen_grupos <- function(grupo) {
+  estados_pct |>
+    mutate(Grupo = factor(grupo)) |>
+    group_by(Grupo) |>
+    summarise(
+      Estados = n(),
+      Norte = sum(ZONA == "NORTE"),
+      Centro = sum(ZONA == "CENTRO"),
+      Sur = sum(ZONA == "SUR"),
+      `% carne promedio` = round(mean(carnes), 1),
+      Integrantes = paste(ABR_ENT, collapse = ", "),
+      .groups = "drop"
+    )
+}
+
+# Mapa de los grupos
+mapa_grupos <- function(grupo, titulo) {
+  estados_mapa |>
+    mutate(Grupo = factor(grupo)) |>
+    ggplot() +
+    geom_sf(aes(fill = Grupo), color = "white", linewidth = 0.3) +
+    scale_fill_manual(values = col_grupo) +
+    labs(title = titulo, fill = "Grupo") +
+    tema_mapa
+}
+
+# Dendrograma con los mismos colores de grupo que las tablas, los mapas y el plano
+dendrograma <- function(hc, k, titulo) {
+  grupo <- cutree(hc, k = k)
+  fviz_dend(hc, k = k, cex = 0.8, k_colors = col_grupo[unique(grupo[hc$order])],
+            rect = TRUE, rect_border = tinta, rect_fill = TRUE, labels_track_height = 3,
+            main = titulo) +
+    theme(plot.title = element_text(size = 16, face = "bold", color = tinta))
+}
+
+# Gráfico de los grupos en el plano de las dos primeras componentes
+plano_grupos <- function(grupo, ...) {
+  fviz_cluster(list(data = estados_num, cluster = grupo),
+               palette = col_grupo[seq_along(unique(grupo))], repel = TRUE,
+               show.clust.cent = FALSE, ggtheme = theme_minimal(), ...) +
+    labs(title = "Grupos en el plano de las dos primeras componentes") +
+    theme(plot.title = element_text(size = 14, face = "bold", color = tinta))
+}
+```
+
+## Distancias
+
+Representación gráfica de la matriz de distancias euclidianas entre estados. Los colores claros indican estados con perfiles de gasto parecidos y los oscuros, perfiles distintos.
+
+```{r}
+#| warning: false
+#| fig-width: 10
+#| fig-height: 9
+#| fig-align: center
+
+dist_eucl <- dist(estados_num)
+
+fviz_dist(dist_eucl, lab_size = 9, gradient = list(low = amarillo, mid = mandarina, high = tinta)) +
+  labs(title = "Matriz de distancias euclidianas") +
+  theme(plot.title = element_text(size = 16, face = "bold", color = tinta))
+```
+
+## Agrupamiento jerárquico
+
+Se construyen los dendrogramas con diferentes métodos de enlace. Igual que en el análisis previo, se cortan en 4 grupos (5 en el caso de Ward.D2).
+
+::: panel-tabset
+### Completo
+
+```{r}
+#| warning: false
+#| fig-width: 10
+#| fig-height: 7
+
+hc_completo <- hclust(dist_eucl, method = "complete")
+dendrograma(hc_completo, k = 4, "Dendrograma: enlace completo")
+
+grp_completo <- cutree(hc_completo, k = 4)
+resumen_grupos(grp_completo) |> tabla()
+```
+
+```{r}
+#| warning: false
+#| fig-width: 8
+#| fig-height: 6
+#| fig-align: center
+
+plano_grupos(grp_completo, ellipse.type = "convex")
+mapa_grupos(grp_completo, "Agrupamiento: enlace completo")
+```
+
+### Simple
+
+```{r}
+#| warning: false
+#| fig-width: 10
+#| fig-height: 7
+
+hc_simple <- hclust(dist_eucl, method = "single")
+dendrograma(hc_simple, k = 4, "Dendrograma: enlace simple")
+
+grp_simple <- cutree(hc_simple, k = 4)
+resumen_grupos(grp_simple) |> tabla()
+```
+
+```{r}
+#| warning: false
+#| fig-width: 8
+#| fig-height: 6
+#| fig-align: center
+
+plano_grupos(grp_simple, ellipse.type = "convex")
+mapa_grupos(grp_simple, "Agrupamiento: enlace simple")
+```
+
+### Promedio
+
+```{r}
+#| warning: false
+#| fig-width: 10
+#| fig-height: 7
+
+hc_promedio <- hclust(dist_eucl, method = "average")
+dendrograma(hc_promedio, k = 4, "Dendrograma: enlace promedio")
+
+grp_promedio <- cutree(hc_promedio, k = 4)
+resumen_grupos(grp_promedio) |> tabla()
+```
+
+```{r}
+#| warning: false
+#| fig-width: 8
+#| fig-height: 6
+#| fig-align: center
+
+plano_grupos(grp_promedio, ellipse.type = "convex")
+mapa_grupos(grp_promedio, "Agrupamiento: enlace promedio")
+```
+
+### Ward.D2
+
+```{r}
+#| warning: false
+#| fig-width: 10
+#| fig-height: 7
+
+hc_ward <- hclust(dist_eucl, method = "ward.D2")
+dendrograma(hc_ward, k = 5, "Dendrograma: enlace Ward.D2")
+
+grp_ward <- cutree(hc_ward, k = 5)
+resumen_grupos(grp_ward) |> tabla()
+```
+
+```{r}
+#| warning: false
+#| fig-width: 8
+#| fig-height: 6
+#| fig-align: center
+
+plano_grupos(grp_ward, ellipse.type = "convex")
+mapa_grupos(grp_ward, "Agrupamiento: enlace Ward.D2")
+```
+:::
+
+## K-means
+
+Se fija una semilla para que los grupos sean los mismos cada vez que se hace render.
+
+::: panel-tabset
+### K = 3
+
+```{r}
+#| warning: false
+#| fig-width: 8
+#| fig-height: 6
+#| fig-align: center
+
+set.seed(2024)
+km3 <- kmeans(estados_num, 3, nstart = 25)
+grp_km3 <- km3$cluster
+
+resumen_grupos(grp_km3) |> tabla()
+plano_grupos(grp_km3, ellipse.type = "euclid", star.plot = TRUE)
+mapa_grupos(grp_km3, "K-means, K = 3")
+```
+
+### K = 4
+
+```{r}
+#| warning: false
+#| fig-width: 8
+#| fig-height: 6
+#| fig-align: center
+
+set.seed(2024)
+km4 <- kmeans(estados_num, 4, nstart = 25)
+grp_km4 <- km4$cluster
+
+resumen_grupos(grp_km4) |> tabla()
+plano_grupos(grp_km4, ellipse.type = "euclid", star.plot = TRUE)
+mapa_grupos(grp_km4, "K-means, K = 4")
+```
+:::
+
+## ¿Dónde queda el Norte?
+
+Para cada método se identifica el grupo que reúne a más estados del Norte y se compara su porcentaje promedio de gasto en carne con el de los demás grupos.
+
+```{r}
+grupo_norte <- function(grupo, metodo) {
+  res <- resumen_grupos(grupo)
+  g <- res |> slice_max(Norte, n = 1, with_ties = FALSE)
+  tibble(
+    Método = metodo,
+    `Grupos` = nrow(res),
+    `Estados del Norte en su grupo principal` = paste0(g$Norte, " de 10"),
+    `Tamaño de ese grupo` = g$Estados,
+    `% carne del grupo` = g$`% carne promedio`,
+    `Lugar en carne (1 = más alto)` = paste0(rank(-res$`% carne promedio`, ties.method = "min")[res$Grupo == g$Grupo],
+                                             " de ", nrow(res))
+  )
+}
+
+resumen_norte <- bind_rows(
+  grupo_norte(grp_completo, "Completo"),
+  grupo_norte(grp_simple, "Simple"),
+  grupo_norte(grp_promedio, "Promedio"),
+  grupo_norte(grp_ward, "Ward.D2"),
+  grupo_norte(grp_km3, "K-means, K = 3"),
+  grupo_norte(grp_km4, "K-means, K = 4")
+)
+
+resumen_norte |> tabla()
+```
+
+**Resultado:**
+
+- Los enlaces **completo** y **Ward.D2** sí forman un bloque norteño: reúnen a `r resumen_norte[[3]][1]` y `r resumen_norte[[3]][4]` estados del Norte, respectivamente. Ese bloque es el que **menos** destina a la carne de todos los grupos (`r resumen_norte[[5]][1]`% y `r resumen_norte[[5]][4]`%, contra una media nacional de `r round(media_nac, 1)`%).
+- Los enlaces **simple** y **promedio** no separan regiones: forman un grupo grande con casi todos los estados y aíslan solo a los casos extremos (la península de Yucatán, Chiapas y Tabasco).
+- **K-means** reparte al Norte en tres grupos (6, 3 y 1 estados). Con K = 3 y con K = 4, el grupo con más estados norteños es el de menor porcentaje de carne.
+- En todos los métodos, el grupo con más carne es el que contiene a **Tabasco**, del Sur.
+
+::: veredicto
+**Veredicto: se contradice.** El Norte sí tiende a formar un grupo propio, pero ese grupo se distingue por destinar *menos* a la carne, no más.
+:::
+
+# 5. Comparación con los análisis previos
+
+Los análisis previos (`1_pruebas_hipotesis.qmd`, `2_ANOVA.qmd`, `3_PCA.qmd` y `4_Clusters.qmd`) usaron la base de **hogares** de la ENIGH 2024 (`CONCENTRADOHOGAR`, 86,159 hogares), con el gasto trimestral por integrante **en pesos**. Este trabajo usa la base de **estados** con el gasto **en porcentaje**. Los resultados de los análisis previos se obtuvieron con esa base y se resumen en las siguientes tablas.
+
+La diferencia clave entre ambas bases es qué miden:
+
+- **En pesos** se mide *cuánto* se gasta. Un estado con más ingreso gasta más en casi todo.
+- **En porcentaje** se mide *en qué* se reparte el gasto, sin importar si el estado gasta mucho o poco en total.
+
+## Estadística descriptiva
+
+Comparación con `1_pruebas_hipotesis.qmd`.
+
+```{r}
+tibble(
+  Aspecto = c("Unidad de análisis", "Variable principal", "Promedio nacional",
+              "Mayores valores", "Menores valores", "Carne por zona"),
+  `Análisis previo (hogares, MXN)` = c(
+    "86,159 hogares",
+    "Gasto trimestral en alimentos por integrante",
+    "$5,061 en alimentos · $870 en carne",
+    "CDMX ($6,508), JAL ($6,081), COL ($5,983)",
+    "CHIS ($3,809), OAX ($4,088), DGO ($4,240)",
+    "Norte $747 · Centro $937 · Sur $943"
+  ),
+  `Este trabajo (estados, %)` = c(
+    "32 estados",
+    "% del gasto en alimentos destinado a carne",
+    paste0(round(media_nac, 1), "% en carne"),
+    "TAB (30.3%), CHIS (23.1%), MEX (21.1%)",
+    "SLP (11.8%), DGO (12.4%), BCS (14.5%)",
+    paste0("Norte ", round(media_norte, 1), "% · Centro ", round(media_centro, 1),
+           "% · Sur ", round(media_sur, 1), "%")
+  )
+) |> tabla()
+```
+
+**Lectura:** las dos bases coinciden en que el Norte es la zona con menos gasto en carne, tanto en pesos como en proporción. La diferencia se ve en estados como **Chiapas**: es el estado que menos gasta en alimentos en pesos, pero el segundo que más proporción destina a la carne. El porcentaje elimina el efecto del nivel de ingreso y deja ver las preferencias de gasto.
+
+## ANOVA
+
+Comparación con `2_ANOVA.qmd`. Además del ANOVA del gasto total en alimentos que viene en ese archivo, se incluye el ANOVA del gasto en carne por zona calculado con la misma base de hogares.
+
+```{r}
+tibble(
+  Aspecto = c("Modelo", "Observaciones", "F", "p-valor", "η² (tamaño del efecto)", "Tukey"),
+  `Previo: alimentos ~ zona` = c(
+    "Gasto en alimentos (MXN) ~ zona", "86,159 hogares", "205.67", "< 0.001", "0.005",
+    "Centro > Norte > Sur (todas significativas)"
+  ),
+  `Previo: alimentos ~ estado` = c(
+    "Gasto en alimentos (MXN) ~ estado", "86,159 hogares", "112.11", "< 0.001", "0.039",
+    "Estados agrupados por letras; CDMX con el gasto más alto"
+  ),
+  `Misma base: carne ~ zona` = c(
+    "Gasto en carne (MXN) ~ zona", "86,159 hogares", "443.48", "< 0.001", "0.010",
+    "Norte < Centro y Norte < Sur; Centro ≈ Sur (p = 0.78)"
+  ),
+  `Este trabajo: carne ~ zona` = c(
+    "% del gasto en carne ~ zona", "32 estados", as.character(round(F_val, 2)),
+    as.character(round(p_val, 4)), as.character(round(eta2, 2)),
+    paste0("Norte < Sur (p = ", round(p_sur_norte, 4), "); Centro − Norte p = ", round(p_centro_norte, 3),
+           "; Centro ≈ Sur")
+  )
+) |> tabla()
+```
+
+En el análisis previo, la descomposición de la variación del gasto en alimentos por zona dio **SSB = 3,968,781,775** y **SSW = 831,250,690,536**.
+
+**Lectura:**
+
+- **La dirección coincide:** con hogares en pesos y con estados en porcentaje, el Norte queda por debajo en carne.
+- **Significancia:** con 86 mil hogares, todas las diferencias del Norte salen significativas porque la muestra es enorme. Con 32 estados hay menos potencia, y solo la diferencia Sur − Norte es significativa (la de Centro − Norte queda en el límite).
+- **Tamaño del efecto:** con hogares, la zona explica apenas el 1% de la variación en carne, porque cada hogar es muy distinto. Al trabajar con promedios estatales se elimina esa variación individual y la zona explica alrededor del `r percent(eta2, accuracy = 1)`.
+
+## PCA
+
+Comparación con `3_PCA.qmd`.
+
+```{r}
+tibble(
+  Aspecto = c("Datos", "Varianza PC1", "Varianza PC2", "Acumulado PC1 + PC2",
+              "Qué mide PC1", "Qué mide PC2", "Papel de la carne"),
+  `Análisis previo (hogares, MXN)` = c(
+    "86,159 hogares · 16 rubros en pesos",
+    "22.5%", "9.3%", "31.8%",
+    "Cuánto gasta el hogar en total: casi todas las cargas son positivas (ali_dentro 0.50)",
+    "Otros alimentos (0.59) y bebidas (0.43) contra azúcar (−0.33) y aceites (−0.32)",
+    "Carga de 0.30 en PC1: aumenta junto con el gasto total"
+  ),
+  `Este trabajo (estados, %)` = c(
+    "32 estados · 15 rubros en %",
+    paste0(round(eig$variance.percent[1], 1), "%"),
+    paste0(round(eig$variance.percent[2], 1), "%"),
+    paste0(round(eig$cumulative.variance.percent[2], 1), "%"),
+    "Dieta tradicional (verduras, cereales, azúcar) contra otros alimentos y bebidas",
+    "Bebidas, huevo, café y especias contra frutas, alimentos fuera y carnes",
+    paste0("Dirección opuesta al Norte (afinidad ", round(af_carne, 2), ")")
+  )
+) |> tabla()
+```
+
+**Lectura:** en pesos, la primera componente resume sobre todo *cuánto* gasta cada hogar, y la carne simplemente sube cuando sube el gasto total. En porcentaje, las componentes resumen *en qué* se reparte el gasto, y explican mucha más variación (`r round(eig$cumulative.variance.percent[2], 1)`% contra 31.8%). Para responder si el Norte se caracteriza por la carne, el PCA en porcentaje es el más adecuado.
+
+## Agrupamiento (clusters)
+
+Comparación con `4_Clusters.qmd` (mismos métodos, distancia euclidiana y número de grupos).
+
+```{r}
+tibble(
+  Método = c("Completo (k = 4)", "Simple (k = 4)", "Promedio (k = 4)", "Ward.D2 (k = 5)",
+             "K-means (K = 3)", "K-means (K = 4)"),
+  `Análisis previo (estados, MXN)` = c(
+    "CDMX y JAL forman un grupo aparte; el Norte queda repartido en tres grupos (4, 4 y 2 estados)",
+    "Un grupo de 29 estados; CDMX, JAL y TAB quedan aislados",
+    "Grupos de 16 y 13 estados; CDMX y JAL juntos y TAB aislado; el Norte repartido (6 y 4)",
+    "5 estados del Norte se agrupan con AGS, GTO y SLP; el resto del Norte queda repartido",
+    "El Norte se reparte en tres grupos (6, 1 y 3 estados)",
+    "El Norte se reparte en cuatro grupos (5, 1, 3 y 1 estados)"
+  ),
+  `Este trabajo (estados, %)` = c(
+    "9 de los 10 estados del Norte en un mismo grupo",
+    "Un grupo de 27 estados; la península (CAMP, QROO, YUC), CHIS y TAB quedan aparte",
+    "Mismo resultado que el enlace simple",
+    "8 de los 10 estados del Norte en un mismo grupo (junto con SLP)",
+    "El Norte se reparte en tres grupos (6, 3 y 1 estados)",
+    "El Norte se reparte en tres grupos (6, 3 y 1 estados)"
+  )
+) |> tabla()
+```
+
+**Lectura:** en pesos, los estados se agrupan por su **nivel de gasto**: CDMX y Jalisco, los que más gastan, quedan aparte, y el Norte no forma un bloque. En porcentaje, los estados se agrupan por **cómo reparten** su gasto, y aparece un bloque norteño en los enlaces completo y Ward.D2. Ese bloque tiene el porcentaje de carne más bajo de todos los grupos. En ambos casos, los estados que se separan del resto incluyen a Tabasco, que destaca por su gasto en carne.
+
+## Síntesis de la comparación
+
+```{r}
+tibble(
+  Herramienta = c("Estadística descriptiva", "ANOVA", "PCA", "Agrupamiento"),
+  `Análisis previo (hogares, MXN)` = c(
+    "El Norte gasta $747 en carne, menos que el Centro ($937) y el Sur ($943)",
+    "Diferencias significativas; el Norte gasta menos en carne que el Centro y el Sur",
+    "PC1 mide el nivel de gasto; la carne sube con el gasto total",
+    "Grupos por nivel de gasto; el Norte no forma un bloque"
+  ),
+  `Este trabajo (estados, %)` = c(
+    paste0("El Norte destina ", round(media_norte, 1), "% a carne, el porcentaje más bajo"),
+    "Diferencias significativas; el Norte destina menos a carne que el Sur",
+    "La carne apunta en dirección opuesta al Norte",
+    "El Norte forma un bloque (completo y Ward.D2), el de menor % de carne"
+  ),
+  `¿Coinciden?` = c("Sí", "Sí, en la dirección", "Se complementan", "En lo central, sí")
+) |> tabla() |> column_spec(4, bold = TRUE, color = mandarina)
+```
+
+::: veredicto
+**Conclusión de la comparación:** las dos bases llevan a la misma respuesta. Ya sea en pesos por hogar o en porcentaje por estado, **el Norte no gasta más en carne que el resto del país**. La base en porcentaje, además, permite ver que el Norte tiene un patrón de consumo propio, distinto al de las otras zonas.
+:::
+
+# Conclusión
+
+```{r}
+tibble(
+  Herramienta = c("Estadística descriptiva", "ANOVA", "PCA", "Agrupamiento (clusters)"),
+  Veredicto = c("Se contradice", "Se contradice", "Se contradice", "Se contradice"),
+  `Hallazgo principal` = c(
+    paste0("El Norte destina la menor proporción de su gasto en alimentos a la carne (", round(media_norte, 1),
+           "% vs ", round(media_centro, 1), "% Centro y ", round(media_sur, 1), "% Sur)."),
+    paste0("La diferencia entre zonas es significativa (p = ", round(p_val, 4), ", η² = ", round(eta2, 2),
+           "); el Norte es significativamente menor que el Sur."),
+    paste0("Los estados del Norte se asocian con ", paste(head(alineacion$Rubro, 3), collapse = ", "),
+           ", no con carnes."),
+    "El Norte tiende a formar su propio grupo, pero es el grupo que menos destina a la carne."
+  )
+) |> tabla() |> column_spec(2, bold = TRUE, color = mandarina)
+```
+
+Las cuatro herramientas coinciden: **los datos de la ENIGH 2024 contradicen la creencia de que "en el Norte se come más carne"**. Los estados del Norte destinan a la carne una proporción de su gasto en alimentos menor que los del Centro y el Sur, la diferencia es estadísticamente significativa, y su patrón de consumo se define por otros rubros. El Norte sí tiene un perfil de gasto propio, pero la carne no es lo que lo distingue. Los análisis previos con la base de hogares en pesos llegan a la misma conclusión.
+
+**Limitaciones:**
+
+- La base mide **porcentaje del gasto, no kilos consumidos**. Si la carne es más barata en el Norte, se podría comprar más cantidad destinándole una proporción menor del gasto.
+- No se distingue el **tipo de carne** (res, cerdo, pollo); la creencia suele referirse a la carne de res.
+- La carne que se consume en restaurantes o en la calle se registra en *alimentos fuera del hogar*, no en *carnes*.
+- Con **32 estados** y grupos de distinto tamaño (10, 14 y 8), el ANOVA tiene poca potencia, y los residuos no son normales; por eso se confirmó con Kruskal-Wallis.
+- Hay estados que se salen del patrón de su zona: **Tabasco** destina cerca del 30% de su gasto en alimentos a la carne, y **Zacatecas** y **Durango** se separan del resto del Norte en el biplot.
